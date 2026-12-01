@@ -11,9 +11,9 @@
 import { MESSAGE_TYPES } from '@/global'
 import { isLoggedIn } from '@/utils/auth'
 import { fetchForumSearch, fetchMyCounts, fetchMyFavorites, fetchMyFriends, fetchMyThreads, getCurrentUid } from '@/utils/forum-api'
-import { dataUrlToBlob, uploadImage } from '@/utils/image-host'
 import { isArticlePage, isViewthreadPage } from '@/utils/hidden-links'
-import { isEnabledSite, UPLOAD_HOST, isFloatButtonSite, isLightboxSite } from '@/utils/sites'
+// isEnabledSite / isFloatButtonSite / isLightboxSite 都在下方主体使用
+import { isEnabledSite, isFloatButtonSite, isLightboxSite } from '@/utils/sites'
 import { enableBjxTransform } from '@/content/bjx'
 import { autoCheckin, triggerCheckin } from '@/content/checkin'
 import { enableExternalLinksPanel } from '@/content/external-links'
@@ -24,13 +24,6 @@ console.log('[CRXJS] content script loaded')
 
 // ============ popup / sidepanel → content 消息 ============
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === 'PING') {
-    // background 用 ping 探测 content 是否就绪 —— 必须显式 sendResponse，否则
-    // sender 端会一直 pending（MV3 chrome.tabs.sendMessage 无内置超时），下一轮
-    // ping 又因旧 channel 未关而 "Receiving end does not exist"
-    sendResponse({ pong: true })
-    return
-  }
   if (msg?.type === MESSAGE_TYPES.CHECKIN) {
     sendResponse(triggerCheckin())
   } else if (msg?.type === MESSAGE_TYPES.PROBE_LOGIN) {
@@ -88,34 +81,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .then(data => sendResponse({ ok: true, data }))
       .catch(err => sendResponse({ ok: false, error: (err as Error).message }))
     return true
-  } else if (msg?.type === MESSAGE_TYPES.UPLOAD_IMAGE) {
-    // 图床上传必须由 tu.wnflb2023.com 上的 content script 转发，避免 CORS 并自动带 cookie
-    if (location.hostname !== UPLOAD_HOST) {
-      sendResponse({ ok: false, error: '当前页面不是图床域' })
-      return true
-    }
-    const payload = msg.payload ?? {}
-    const dataUrl = typeof payload.dataUrl === 'string' ? payload.dataUrl : ''
-    const fileName = typeof payload.fileName === 'string' ? payload.fileName : 'upload'
-    const contentType = typeof payload.contentType === 'string' ? payload.contentType : ''
-    const uuid = typeof payload.uuid === 'string' ? payload.uuid : ''
-    if (!dataUrl || !uuid) {
-      sendResponse({ ok: false, error: '缺少文件或会话 UUID' })
-      return true
-    }
-    try {
-      const { blob } = dataUrlToBlob(dataUrl)
-      const file = new File([blob], fileName || 'upload', { type: contentType || blob.type })
-      uploadImage(file, uuid)
-        .then(data => sendResponse({ ok: true, data }))
-        .catch(err => sendResponse({ ok: false, error: (err as Error).message }))
-    }
-    catch (err) {
-      sendResponse({ ok: false, error: (err instanceof Error ? err.message : String(err)) })
-    }
-    return true
   }
-  return true
 })
 
 // ============ 入口：按页面类型触发各功能模块 ============
@@ -125,12 +91,14 @@ if (isFloatButtonSite(location.hostname)) {
   void mountFloatButton()
 }
 
-/** 自动签到：DOMContentLoaded 即启动（不阻塞在图片/iframe 加载）。
+/** 自动签到：仅 ENABLED_SITES 启用（content_scripts 本身只匹配这些站点，这里是防线）。
  * readyState='loading' 还在解析文档；其它状态（interactive / complete）直接跑。 */
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => { void autoCheckin() })
-} else {
-  void autoCheckin()
+if (isEnabledSite(location.hostname)) {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => { void autoCheckin() })
+  } else {
+    void autoCheckin()
+  }
 }
 
 /** 外站链接面板：仅 viewthread 详情页 */

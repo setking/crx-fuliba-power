@@ -8,8 +8,9 @@
  * 入口：mountFloatButton() —— 在白名单站点页面加载完成后调用
  */
 
-// FLOAT_BTN_HIDDEN_KEY / MESSAGE_TYPES / ensureStorageReady / safeSessionGet 都在下方主体使用
-import { FLOAT_BTN_HIDDEN_KEY, MESSAGE_TYPES } from '@/global'
+// FLOAT_BTN_HIDDEN_KEY / FLOAT_BTN_HEARTBEAT_MS / FLOAT_BTN_STALE_MS / MESSAGE_TYPES /
+// ensureStorageReady / safeSessionGet 都在下方主体使用
+import { FLOAT_BTN_HEARTBEAT_MS, FLOAT_BTN_HIDDEN_KEY, FLOAT_BTN_STALE_MS, MESSAGE_TYPES } from '@/global'
 import { ensureStorageReady, safeSessionGet } from '@/utils/storage-init'
 
 const FLOAT_BTN_POSITION_KEY = 'floatBtnPosition'
@@ -88,40 +89,52 @@ export async function mountFloatButton(): Promise<void> {
   const saved = await loadBtnPosition()
   applyPosition(btn, saved)
 
-  // 启动时同步 side panel 状态：side panel 在另一 tab 开着 / 用户刚关扩展重开时
-  // storage 里可能已有 true，避免按钮挡住一个看不见的 side panel。
-  // 用 chrome.storage.session 而非 local —— 浏览器关掉自动清空，避免崩溃 / 强杀进程后
-  // 残留 stale 值导致冷启按钮被错误隐藏。
+  // 启动时同步 side panel 状态：side panel 在另一 tab 开着时避免按钮挡住看不见的面板。
+  // session[FLOAT_BTN_HIDDEN_KEY] 是 `{ hidden, ts }` 心跳快照：只有 hidden=true
+  // 且 ts 在 FLOAT_BTN_STALE_MS 内才隐藏。关闭事件丢失（side panel 销毁 / SW 回收）
+  // 时，心跳过期后由下面的 interval 自动恢复按钮。
   //
-  // 关键：listener 必须先注册、再读初始值。
-  // 否则会有竞态窗口 —— read 拿到 true → 隐藏按钮，紧接着另一侧 panel 关闭写入
-  // false（hidden: true→false），onChanged 触发，但 listener 还没注册 → 按钮永久
-  // 停留在 display:none，即使 storage 里已经是 false 也无法恢复显示。
-  // 先注册 listener 后再 read 即可：若 read 期间值变了，listener 能覆盖初始设置的状态。
+  // 关键：listener 必须先注册、再读初始值，避免 read 与 change 的竞态。
   const applyHidden = (hidden: boolean) => {
-    btn.style.display = hidden ? 'none' : ''
+    // HMR / 重新注入时旧 btn 可能已被移除，用 DOM 查询取当前按钮；
+    // 首次调用时 btn 还没 append，fallback 到闭包里的 btn。
+    const cur = document.getElementById('crxjs-float-btn') ?? btn
+    cur.style.display = hidden ? 'none' : ''
   }
+
+  const isPanelOpen = (value: unknown): boolean => {
+    if (!value || typeof value !== 'object') return false
+    const state = value as { hidden?: unknown, ts?: unknown }
+    return state.hidden === true
+      && typeof state.ts === 'number'
+      && Date.now() - state.ts < FLOAT_BTN_STALE_MS
+  }
+
+  let lastState: unknown = null
+  let sawChange = false
+  const refreshHidden = () => applyHidden(isPanelOpen(lastState))
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'session' || !(FLOAT_BTN_HIDDEN_KEY in changes)) return
-    // listener 内查询 DOM —— 应对 SPA 导航 / 重新注入的场景：同一会话内可能被
-    // 多次 mount，每次都创建新 btn + 新 listener。旧 listener 仍持有旧 btn 引用
-    // （旧 btn 已从 DOM 移除，无视觉效果），但用 querySelector 也能稳定拿到当前 btn。
-    const cur = document.getElementById('crxjs-float-btn')
-    if (!cur) return
-    // newValue 可能是 true / false / undefined（key 被删如 session 清空）：
-    // 只有严格等于 true 才隐藏，其余（false / undefined）一律显示。
-    const hidden = changes[FLOAT_BTN_HIDDEN_KEY].newValue === true
-    cur.style.display = hidden ? 'none' : ''
+    sawChange = true
+    lastState = changes[FLOAT_BTN_HIDDEN_KEY].newValue
+    refreshHidden()
   })
 
-  // safeSessionGet：content script 上下文偶发 "Access to storage is not allowed from this context"，
-  // 失败返回 { floatBtnHidden: undefined } —— applyHidden 会按"未隐藏"显示按钮。
+  // session 访问已由 background 顶层 setAccessLevel 放开；safeSessionGet 兜底的是
+  // 扩展刚唤醒 / SW 尚未执行 setAccessLevel 的竞态窗口 —— 失败按"未隐藏"显示按钮。
   const hiddenInitial = await safeSessionGet(
     FLOAT_BTN_HIDDEN_KEY,
-    { [FLOAT_BTN_HIDDEN_KEY]: false },
+    { [FLOAT_BTN_HIDDEN_KEY]: { hidden: false, ts: 0 } },
   )
-  applyHidden(hiddenInitial[FLOAT_BTN_HIDDEN_KEY] === true)
+  // 读取期间若已收到 change，以 change 为准，避免旧快照覆盖新状态。
+  if (!sawChange) {
+    lastState = hiddenInitial[FLOAT_BTN_HIDDEN_KEY]
+    refreshHidden()
+  }
+
+  // 心跳过期兜底：即使 side panel 关闭事件完全丢失，最迟 STALE_MS 后按钮恢复。
+  window.setInterval(refreshHidden, FLOAT_BTN_HEARTBEAT_MS)
 
   // 拖拽状态
   let dragging = false

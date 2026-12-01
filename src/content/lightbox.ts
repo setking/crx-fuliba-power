@@ -1234,6 +1234,21 @@ function closeLightbox(): void {
   state.host.remove()
 }
 
+/** target 不是媒体元素时，按点击坐标在子树里找「视觉上被点中」的后代媒体。
+ *
+ * 典型场景：Discuz 附件图上有透明遮罩 / 包装层，click 的 target 是遮罩而不是 <img>。
+ * 不能退化成「子树里第一张图」—— 点正文空白 / 文字时 target 可能是整个 td.t_f，
+ * 那样会误开文章里的第一张图。这里只认边界框包含点击点的媒体。 */
+function findMediaAtPoint(target: Element, x: number, y: number): HTMLImageElement | HTMLVideoElement | null {
+  const mediaList = target.querySelectorAll<HTMLImageElement | HTMLVideoElement>('img, video')
+  for (const media of Array.from(mediaList)) {
+    const rect = media.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) continue
+    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return media
+  }
+  return null
+}
+
 /** document 级 click 事件代理 —— 找到正文内 <img>/<video> 就劫持（iframe / embed 不再劫持） */
 function onDocClick(e: MouseEvent): void {
   // 已打开时不再处理外部 click（避免误触第二次打开）
@@ -1241,13 +1256,11 @@ function onDocClick(e: MouseEvent): void {
   if (shouldBypassClick(e)) return
   const target = e.target
   if (!(target instanceof Element)) return
-  // 找最近的 media 节点
+  // 优先找最近的 media 节点；target 落在透明遮罩 / 包装层上时，
+  // 用点击坐标匹配被点中的后代媒体（而不是子树里的第一张）。
   let media = target.closest('img, video')
   if (!media) {
-    // 点击点在媒体容器空白处（如 <pattl> 包 <ignore_js_op> 包 <img>）时，
-    // target 落到容器上而不是 img —— closest 向上找祖先也找不到。
-    // 主动 querySelector 子树里的第一张候选。
-    media = target.querySelector('img, video')
+    media = findMediaAtPoint(target, e.clientX, e.clientY)
   }
   if (!media) return
   if (!isInsideArticleRoot(media)) return

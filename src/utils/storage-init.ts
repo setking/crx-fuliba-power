@@ -18,8 +18,9 @@
  * global.ts 也不再持有模块私有的 key 引用，符合 §3 "模块私有 key 留在本模块"。
  */
 
-import { BJX_AUTO_PREVIEW_KEY, IMAGE_HISTORY_KEY, IMAGE_SESSION_UUID_KEY, FLOAT_BTN_HIDDEN_KEY } from '@/global'
+import { BJX_AUTO_PREVIEW_KEY, FLOAT_BTN_HIDDEN_KEY, IMAGE_HISTORY_KEY } from '@/global'
 import { AUTO_CHECKIN_ENABLED_KEY, LAST_CHECKIN_KEY } from '@/utils/checkin'
+import { DEFAULT_IMAGE_HOST_PROVIDER_ID, IMAGE_HOST_PROVIDER_KEY } from '@/utils/image-host'
 import { WHATSLINK_CACHE_KEY } from '@/utils/whatslink'
 
 /** local 级 storage key 的默认值表 —— 长期不变的用户偏好 / 配置 / 缓存。
@@ -32,66 +33,61 @@ export const LOCAL_STORAGE_DEFAULTS = {
   [WHATSLINK_CACHE_KEY]: {} as Record<string, unknown>,
   [IMAGE_HISTORY_KEY]: [] as unknown[],
   [BJX_AUTO_PREVIEW_KEY]: true,
+  [IMAGE_HOST_PROVIDER_KEY]: DEFAULT_IMAGE_HOST_PROVIDER_ID,
 } satisfies Record<string, unknown>
 
 /** session 级 storage key 的默认值表 —— 经常变化的 runtime 状态。
  * 浏览器关掉自动清空、不跨会话持久化。 */
 export const SESSION_STORAGE_DEFAULTS = {
-  /** side panel 在开 = true；mount 路径写 true / 关闭路径写 false。
-   * 默认 false：冷启浏览器时浮动按钮应显示。 */
-  [FLOAT_BTN_HIDDEN_KEY]: false,
-  /** 图床会话 uuid —— 浏览器会话级，每个会话重新分配，避免崩溃后 stale uuid。
-   * 默认 ''：消费端 (loadSessionUuid) 已有 `typeof existing === 'string' && existing` 判断，
-   * 空字符串走 createSessionUuid() 路径。 */
-  [IMAGE_SESSION_UUID_KEY]: '',
+  /** side panel 心跳快照 `{ hidden, ts }`；默认 hidden=false / ts=0：冷启浏览器时浮动按钮应显示。 */
+  [FLOAT_BTN_HIDDEN_KEY]: { hidden: false, ts: 0 },
 } satisfies Record<string, unknown>
 
 /** 幂等补齐 local + session 两套默认值表中缺失的键。
- * 同时跑一次 local→session 迁移：旧版本把 IMAGE_SESSION_UUID_KEY 写在 local，
- * 新版本迁到 session；如果 local 还有值而 session 没有，把它搬到 session 并清掉 local，
- * 避免旧用户首次升级后图床会话 uuid 静默重置。
  *
- * 自吞错：chrome.storage 在 content script 上下文偶发 "Access to storage is not allowed
- * from this context"（Chrome 内部状态未就绪，典型场景：扩展刚被唤醒的同一 task 里首次
- * 调 storage）。这是瞬时错误，下一次进入论坛自动恢复 —— 不应让它变成 Unhandled rejection
- * 飘到用户 console。消费端可以 await 本函数，但失败不阻塞后续读 storage（读不到默认值
- * 走 fallback 即可）。 */
+ * 容错：content script 访问 chrome.storage.session 需要 background 先调用
+ * setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })，否则会抛
+ * "Access to storage is not allowed from this context"。除此之外，storage 在扩展刚
+ * 被唤醒等边界场景也可能瞬时失败 —— 两类错误都不应变成 Unhandled rejection。
+ * 消费端可以 await 本函数，但失败不阻塞后续读 storage（读不到默认值走 fallback 即可）。
+ * local / session 两个区域独立容错：一个读失败不影响另一个的默认值补齐。 */
 export async function ensureStorageReady(): Promise<void> {
   const localKeys = Object.keys(LOCAL_STORAGE_DEFAULTS)
   const sessionKeys = Object.keys(SESSION_STORAGE_DEFAULTS)
 
-  let localStored: Record<string, unknown> = {}
-  let sessionStored: Record<string, unknown> = {}
-  try {
-    [localStored, sessionStored] = await Promise.all([
-      chrome.storage.local.get(localKeys),
-      chrome.storage.session.get(sessionKeys),
-    ])
+  // local / session 独立容错：任一区域读取失败时记为 null（"状态未知"），
+  // 绝不把失败当成"全部缺失"——否则会用默认值覆盖用户已有配置
+  // （如 autoCheckinEnabled=false 被重置回 true）。另一个区域照常补齐。
+  const [localResult, sessionResult] = await Promise.allSettled([
+    chrome.storage.local.get(localKeys),
+    chrome.storage.session.get(sessionKeys),
+  ])
+  const localStored = localResult.status === 'fulfilled' ? localResult.value : null
+  const sessionStored = sessionResult.status === 'fulfilled' ? sessionResult.value : null
+
+  if (localResult.status === 'rejected') {
+    console.warn('[storage-init] 读取 local 失败，跳过 local 默认值补齐:', localResult.reason)
   }
-  catch (err) {
-    console.warn('[storage-init] 读取 storage 失败，跳过默认值补齐:', err)
-    return
+  if (sessionResult.status === 'rejected') {
+    console.warn('[storage-init] 读取 session 失败，跳过 session 默认值补齐:', sessionResult.reason)
   }
+  if (localStored === null && sessionStored === null) return
 
   const localMissing: Record<string, unknown> = {}
-  for (const key of localKeys) {
-    if (!(key in localStored)) {
-      localMissing[key] = LOCAL_STORAGE_DEFAULTS[key as keyof typeof LOCAL_STORAGE_DEFAULTS]
+  if (localStored !== null) {
+    for (const key of localKeys) {
+      if (!(key in localStored)) {
+        localMissing[key] = LOCAL_STORAGE_DEFAULTS[key as keyof typeof LOCAL_STORAGE_DEFAULTS]
+      }
     }
   }
   const sessionMissing: Record<string, unknown> = {}
-  for (const key of sessionKeys) {
-    if (!(key in sessionStored)) {
-      sessionMissing[key] = SESSION_STORAGE_DEFAULTS[key as keyof typeof SESSION_STORAGE_DEFAULTS]
+  if (sessionStored !== null) {
+    for (const key of sessionKeys) {
+      if (!(key in sessionStored)) {
+        sessionMissing[key] = SESSION_STORAGE_DEFAULTS[key as keyof typeof SESSION_STORAGE_DEFAULTS]
+      }
     }
-  }
-
-  // local→session 迁移：imageHostSessionUuid 从 local 改到 session 后，
-  // 老用户 local 里还有值但 session 是空的 —— 用 local 的值补 session，再清 local。
-  const { [IMAGE_SESSION_UUID_KEY]: legacyUuid } = localStored
-  if (typeof legacyUuid === 'string' && legacyUuid
-    && !(IMAGE_SESSION_UUID_KEY in sessionStored)) {
-    sessionMissing[IMAGE_SESSION_UUID_KEY] = legacyUuid
   }
 
   try {
@@ -102,26 +98,16 @@ export async function ensureStorageReady(): Promise<void> {
   }
   catch (err) {
     console.warn('[storage-init] 写入默认值失败（key 已存在或 storage 未就绪），下次进入论坛重试:', err)
-    return
-  }
-
-  // 迁移完成后再清 local 里的旧 key —— 单独 remove 即可，不需要再读 storage
-  if (typeof legacyUuid === 'string' && legacyUuid) {
-    try {
-      await chrome.storage.local.remove(IMAGE_SESSION_UUID_KEY)
-    }
-    catch (err) {
-      console.warn('[storage-init] 清理旧 uuid 失败，下次进入论坛重试:', err)
-    }
   }
 }
 
 /** chrome.storage 的"自吞错"封装。
  *
- * 为什么需要：chrome.storage 在 content script 上下文偶发 "Access to storage is not
- * allowed from this context"（Chrome 内部状态未就绪）。init 路径已有 try/catch；
- * 但模块入口里后续的直接 get/set 没有兜底 —— 抛出的 unhandled promise rejection
- * 会飘到 console。把这层 try/catch 收进 helper，调用方一行替换即可。
+ * 为什么需要：storage 在扩展刚被唤醒等边界场景可能瞬时失败；另外若 content 在
+ * background 调用 setAccessLevel 之前读 session，也会抛 "Access to storage is not
+ * allowed from this context"。init 路径已有 try/catch；但模块入口里后续的直接
+ * get/set 没有兜底 —— 抛出的 unhandled promise rejection 会飘到 console。把这层
+ * try/catch 收进 helper，调用方一行替换即可。
  *
  * 行为约定：
  * - safeLocalGet 返回空对象 / safeSessionGet 返回空对象 / safeSet / safeRemove 静默返回，

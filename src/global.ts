@@ -3,9 +3,6 @@ export const ENABLED_SITES = ['fuliba2025.net', 'fuliba2023.net', 'www.wnflb2023
 
 export const FLOAT_BUTTON_HOSTS = ['www.wnflb2023.com'] as const
 
-/** 图床上传通道（与论坛站点分离）。content_scripts 与 side panel 都会引用。 */
-export const UPLOAD_HOST = 'tu.wnflb2023.com'
-
 /** 外站链接面板注入到论坛详情页时使用的 DOM id（避免与论坛脚本冲突） */
 export const EXTERNAL_LINKS_PANEL_ID = 'crxjs-external-links'
 
@@ -20,12 +17,17 @@ export const BJX_PROCESSED_ATTR = 'data-crxjs-bjx-done'
  * 关闭后：保持原行为，必须点击才 fetch。 */
 export const BJX_AUTO_PREVIEW_KEY = 'bjxAutoPreview'
 
-/** side panel 开关状态：side panel mount 时写 true，关闭路径（onUnmounted / pagehide / background onDisconnect）写 false。
- * content 端 chrome.storage.onChanged 监听此 key 决定浮动按钮显隐。
- * content 启动时也读一次同步初始状态。
- * 用 chrome.storage.session 而非 local —— 浏览器关掉 / 扩展崩了 → 自动清空，
- * 避免崩溃 / 强杀进程后 stale=true 跨会话残留导致冷启按钮被错误隐藏。 */
+/** side panel 存活心跳：值是 `{ hidden: boolean, ts: number }`。
+ * side panel mount 时写 hidden=true，并每 FLOAT_BTN_HEARTBEAT_MS 刷新 ts；
+ * 关闭路径（onUnmounted / pagehide / background onDisconnect）写 hidden=false。
+ * content 端只有「hidden=true 且 ts 在 FLOAT_BTN_STALE_MS 内」才隐藏浮动按钮。
+ * 用 chrome.storage.session 而非 local —— 浏览器关掉 / 扩展崩了 → 自动清空；
+ * 即使关闭事件丢失，心跳过期后按钮也会自动恢复。 */
 export const FLOAT_BTN_HIDDEN_KEY = 'floatBtnHidden'
+
+/** side panel 心跳间隔 / content 判定过期的阈值。 */
+export const FLOAT_BTN_HEARTBEAT_MS = 2000
+export const FLOAT_BTN_STALE_MS = 6000
 
 /** side panel 用来向 background 证明"我还活着"的长连接名称。
  * context 销毁 / 卸载 / 用户点 ✕ 关 side panel 时 background 端
@@ -37,12 +39,9 @@ export const SIDEPANEL_ALIVE_PORT = 'sidepanel-alive'
 
 export const DEFAULT_PAGE_SIZE = 20
 
-export const IMAGE_UPLOAD_URL = 'https://tu.wnflb2023.com/application/upload.php'
-export const IMAGE_UPLOAD_FIELD = 'file'
 export const IMAGE_UPLOAD_CONCURRENCY = 3
 export const IMAGE_HISTORY_LIMIT = 50
 export const IMAGE_HISTORY_KEY = 'imageHostHistory'
-export const IMAGE_SESSION_UUID_KEY = 'imageHostSessionUuid'
 
 // ============ storage 默认值表 ============
 // 注意：LOCAL_STORAGE_DEFAULTS / SESSION_STORAGE_DEFAULTS 已迁出到 utils/storage-init.ts。
@@ -62,5 +61,4 @@ export const MESSAGE_TYPES = {
   CHECKIN: 'CHECKIN',
   NOT_LOGGED_IN: 'NOT_LOGGED_IN',
   OPEN_SIDE_PANEL: 'OPEN_SIDE_PANEL',
-  UPLOAD_IMAGE: 'UPLOAD_IMAGE',
 } as const

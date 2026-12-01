@@ -1,6 +1,4 @@
-import { ENABLED_SITES, FLOAT_BUTTON_HOSTS, UPLOAD_HOST } from '../global.ts'
-
-export { UPLOAD_HOST }
+import { ENABLED_SITES, FLOAT_BUTTON_HOSTS } from '../global.ts'
 
 /**
  * 插件启用站点判断。
@@ -18,11 +16,6 @@ export function isEnabledSite(hostname: string): boolean {
 /** 判断浮动按钮是否应在当前页面显示 */
 export function isFloatButtonSite(hostname: string): boolean {
   return FLOAT_BUTTON_HOSTS.some(site => hostname === site)
-}
-
-/** 判断是否为图床上传通道 */
-export function isUploadHost(hostname: string): boolean {
-  return hostname === UPLOAD_HOST
 }
 
 /** Lightbox 模块启用范围：仅 Discuz 论坛域名。

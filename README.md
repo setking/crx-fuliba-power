@@ -16,10 +16,10 @@ Chrome MV3 扩展，针对两个 Discuz! 论坛站提供自动化与辅助功能
 | 图片灯箱（Lightbox）       | content script（详情页 / 文章页正文）                | 点击正文 `<img>` / `<video>` / `<iframe>` / `<embed>` 弹出 ShadowRoot 模态大图；滚轮缩放 + 工具栏 ±/↺/⟲/↻ + 双击 100% 切换 + 拖拽 + 键盘翻页；懒加载新图实时追加进轮播；过滤隐藏 DOM + 外站 `<a>` 包裹 + Discuz 静态 UI 图标（`static/image/smiley\|common\|filetype\|magic\|admincp`）；SVG 不劫持；视频时底部工具栏 z-index 下沉 + 背景透明，不遮挡播放控件 |
 | 我的（帖子 / 收藏 / 好友） | Side Panel                                           | 通过 `home.php?mod=space` 抓取并复用登录 cookie，展示我的帖子 / 收藏 / 好友列表 + 分页 + 数量 badge；总数从 `.pg` 分页条的"共 X 页"反推（收藏页 `.tbmu` 没有总数文本）                                                                                           |
 | 搜索                       | Side Panel                                           | Discuz `search.php?mod=forum` 关键词搜索；首响提取动态 `searchid`，后续分页复用                                                                                                               |
-| 图床                       | Side Panel                                           | 多图批量上传到 `tu.wnflb2023.com/application/upload.php`，并发 3，4 种链接格式（URL / Markdown / HTML / BBCode），最近 50 张历史                                                              |
+| 图床                       | Side Panel                                           | 多图床 select 切换；当前接入流浪图床 `p.sda1.dev`（原始二进制 POST + filename query），并发 3，4 种链接格式（URL / Markdown / HTML / BBCode），最近 50 张历史                                                              |
 | 浮动按钮消息桥             | background service worker                            | 接收 content → background 的 `OPEN_SIDE_PANEL` 消息并打开当前 tab 的 Side Panel                                                                                                               |
 
-数据出口统一由 content script 提供：UI 不直接 `fetch` 论坛（避免 CORS + 缺 cookie），通过 `chrome.tabs.sendMessage` → content → 页面内 `fetch`（自带 cookie）。
+论坛数据出口统一由 content script 提供：UI 不直接 `fetch` 论坛（避免 CORS + 缺 cookie），通过 `chrome.tabs.sendMessage` → content → 页面内 `fetch`（自带 cookie）。图床是纯 API，由 Side Panel 直传当前选中的图床（CORS / host_permissions 覆盖），不再经过 content script。
 
 ## 技术栈
 
@@ -75,7 +75,7 @@ fuliba/
         ├── forum-api.ts        # Discuz 数据抓取（fetch + DOMParser）
         ├── hidden-links.ts     # 外站链接 / 隐藏链接提取
         ├── bjx.ts              # 百家姓字典 + 转换
-        ├── image-host.ts       # 图床 dataURL ↔ Blob ↔ FormData 转换
+        ├── image-host.ts       # 图床 provider 注册表 + Side Panel 直传
         ├── pagination.ts       # 通用分页缓存 / 数量工具
         ├── panel-theme.ts      # Shadow DOM 面板主题色板（light/dark CSS 变量，跨面板共享）
         ├── theme.ts            # 论坛页面主题（深/浅）探测 + MutationObserver 跟随
@@ -110,7 +110,6 @@ pnpm build            # vue-tsc -b && vite build，产物 dist/ + release/*.zip
 | `FETCH_SEARCH`                                                         | UI → content                      | 论坛搜索（动态 searchId 复用）                         |
 | `CHECKIN`                                                              | popup → content                   | 立即签到                                               |
 | `NOT_LOGGED_IN`                                                        | content → popup                   | 自动签到发现未登录时通知                               |
-| `UPLOAD_IMAGE`                                                         | side panel → content              | 转发到 `tu.wnflb2023.com` 的 content 发 multipart 上传 |
 | `OPEN_SIDE_PANEL`                                                      | content → background → side panel | 浮动按钮点击时打开 Side Panel                          |
 
 ## 图片灯箱（Lightbox）
@@ -272,9 +271,9 @@ sidepanel.App.vue
 
 - 端口 5300（避开 WSL / Hyper-V 保留段 5041–5240）
 - CORS 仅放行 `chrome-extension://` origin
-- `permissions: ['sidePanel', 'contentSettings', 'tabs', 'storage', 'alarms']`（`alarms` 给 service worker keepalive，避免图床上传转发被回收）
-- `host_permissions: ['<all_urls>']`（仅 content script 内部跨域请求使用）
-- `chrome.storage.local` 仅写：`autoCheckinEnabled` / `lastCheckin` / `imageHostHistory` / `imageHostSessionUuid` / `floatBtnPosition` / `forumTheme` / `whatslinkCache` / `bjxAutoPreview` —— **不存放 token / cookie / 密码**
+- `permissions: ['sidePanel', 'tabs', 'storage']`
+- `host_permissions: ['<all_urls>']`（Side Panel 直传图床 + content script 跨域请求使用）
+- `chrome.storage.local` 仅写：`autoCheckinEnabled` / `lastCheckin` / `imageHostHistory` / `imageHostProvider` / `floatBtnPosition` / `forumTheme` / `whatslinkCache` / `bjxAutoPreview` —— **不存放 token / cookie / 密码**
 
 ## 兼容性
 
@@ -300,7 +299,7 @@ sidepanel.App.vue
 | **图片灯箱**             | **`article.article-content, .article-content, td.t_f[id^="postline_"], .pattl, .pcb, .message`**（WordPress 文章 + Discuz 楼层 + `<ignore_js_op>` 附件容器）；`<img>` / `<video>` / `<iframe>` / `<embed>` 四类媒体；SVG URL（`*.svg` / `data:image/svg+xml`）跳过 |
 | 我的 / 收藏 / 好友       | `home.php?mod=space&uid=XXX&do=favorite                                                                      | friend`（Discuz 标准接口） |
 | 搜索                     | `search.php?mod=forum` + 动态 `searchid`（Discuz 标准接口）                                                  |
-| 图床                     | `https://tu.wnflb2023.com/application/upload.php`，multipart 字段 `name` / `uuid` / `file`（外部站独立协议） |
+| 图床                     | 流浪图床 `https://p.sda1.dev/api/v1/upload_external_noform?filename=<ascii>`，原始二进制 POST；响应 `data.url` / `data.delete_url`；5MB、JPEG / PNG / GIF / WebP |
 
 模板改版或站点更换 CDN / 静态资源路径时，仅影响对应功能；不会导致其它模块崩溃。
 
@@ -308,7 +307,7 @@ sidepanel.App.vue
 
 - 数据抓取依赖论坛返回的 HTML 结构；论坛改版后**首次抓取会失败**，需更新 `src/utils/forum-api.ts` 里的选择器
 - 自动签到依赖 `fx_checkin` 插件的按钮 ID；论坛未装该插件时自动签到退化为「未找到按钮」，对其它功能无影响
-- 图床上传协议由 `tu.wnflb2023.com` 独立维护，不与论坛同步；接口变更会同步在 `src/utils/image-host.ts` 更新
+- 图床上传协议由各图床独立维护，不与论坛同步；新增 / 修改图床在 `src/utils/image-host.ts` 的 `IMAGE_HOST_PROVIDERS` 中处理
 
 ### Shadow DOM 隔离
 
@@ -340,19 +339,19 @@ sidepanel.App.vue
 
 ### 权限与数据
 
-- 权限范围（`manifest.permissions`）：`sidePanel`、`contentSettings`、`tabs`、`storage`、`alarms` —— `alarms` 仅给 service worker keepalive 用，无任何写入型权限
-- 主机权限（`manifest.host_permissions`）：`<all_urls>` —— 仅供 content script 在白名单站点内部发起 `fetch` 时使用，不会向其它域发起主动请求
+- 权限范围（`manifest.permissions`）：`sidePanel`、`tabs`、`storage` —— 无任何写入型权限
+- 主机权限（`manifest.host_permissions`）：`<all_urls>` —— 用于 content script 在论坛页内发起 `fetch`，以及 Side Panel 直传用户选中的图床
 - `chrome.storage.local` 仅写以下字段，全部为本机开关 / 缓存 / 位置 / 主题：
   - `autoCheckinEnabled`（boolean）：自动签到开关
   - `lastCheckin`（`{ host, date }`）：今日已签到标记
   - `floatBtnPosition`（`{ right, bottom }`）：浮动按钮位置
   - `imageHostHistory`（UploadedImage[]）：图床最近 50 张历史
-  - `imageHostSessionUuid`（string）：当前图床批次 UUID
+  - `imageHostProvider`（string）：当前选中的图床 id（如 `sda1`）
   - `forumTheme`（`'light' | 'dark'`）：论坛当前主题（用于面板跟随）
   - `whatslinkCache`（Record<string, WhatslinkPreview>）：磁链元数据预览缓存（按 infohash 维度）
   - `bjxAutoPreview`（boolean）：百家姓自动预览开关
 - **不存放任何** token / cookie / 密码 / 论坛账号凭证 / 浏览器外传数据
-- 没有任何远程上报 / 统计 / 第三方分析 SDK；扩展不连接任何外部服务器，所有网络请求都发给 Discuz 论坛 / WordPress / `tu.wnflb2023.com` 三个原始站点
+- 没有任何远程上报 / 统计 / 第三方分析 SDK；扩展不连接任何外部服务器，所有网络请求都发给 Discuz 论坛 / WordPress / 用户选中的图床（当前为 `p.sda1.dev`）等原始站点
 
 ### 风险与免责
 

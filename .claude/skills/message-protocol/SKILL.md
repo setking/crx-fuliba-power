@@ -7,7 +7,7 @@ when_not_to_use: 改论坛抓取逻辑（→ forum-scraping）；改 UI 视觉�
 
 # message-protocol — UI ↔ content 消息协议
 
-所有跨上下文通信统一通过 `chrome.runtime.sendMessage` / `chrome.tabs.sendMessage` / `chrome.runtime.onMessage`。**content script 是数据出口**：UI 不直接 fetch 论坛（避免 CORS + 缺 cookie），统一走 content 在页面 context 里 fetch，自带 cookie。
+所有跨上下文通信统一通过 `chrome.runtime.sendMessage` / `chrome.tabs.sendMessage` / `chrome.runtime.onMessage`。**content script 是论坛数据出口**：UI 不直接 fetch 论坛（避免 CORS + 缺 cookie），统一走 content 在页面 context 里 fetch，自带 cookie。图床是例外：Side Panel 直接 POST 到图床 API（`src/utils/image-host.ts`），不经过 content。
 
 ## 类型常量
 
@@ -17,7 +17,6 @@ when_not_to_use: 改论坛抓取逻辑（→ forum-scraping）；改 UI 视觉�
 export const MESSAGE_TYPES = {
   PROBE_LOGIN, GET_UID, FETCH_COUNTS, FETCH_THREADS, FETCH_FAVORITES,
   FETCH_FRIENDS, FETCH_SEARCH, CHECKIN, NOT_LOGGED_IN, OPEN_SIDE_PANEL,
-  UPLOAD_IMAGE,
 } as const
 ```
 
@@ -34,9 +33,7 @@ export const MESSAGE_TYPES = {
 | `FETCH_SEARCH` | UI → content | `{ keyword, page?, searchId? }` | `{ ok, data: ForumSearchPage } \| { ok: false, error }` | 论坛搜索 |
 | `CHECKIN` | popup → content | — | `{ ok, msg: string }` | 立即签到 |
 | `NOT_LOGGED_IN` | content → popup（best-effort） | `{ host, hint }` | — | 自动签到发现未登录 |
-| `UPLOAD_IMAGE` | side panel → **background** → content | `{ dataUrl, fileName, contentType, uuid }` | `{ ok, data: UploadedImage } \| { ok: false, error }` | background 转发到图床域 content；不存在图床 tab 时后台开一个用完即关 |
 | `OPEN_SIDE_PANEL` | content → background → side panel | — | — | 浮动按钮点击时打开 Side Panel |
-| `PING` | background → content（探测用） | — | `{ pong: true }` | background 用 `pingUntilReady` 探测 content script 是否注入就绪；content 不需要专门处理，content 的 listener 对未知 type 保持通道但无响应，超时会抛错即视为"未就绪" |
 
 ## 异步响应约定**
 

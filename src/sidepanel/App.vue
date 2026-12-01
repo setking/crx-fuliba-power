@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue'
-// DEFAULT_PAGE_SIZE / FLOAT_BTN_HIDDEN_KEY / MESSAGE_TYPES / SIDEPANEL_ALIVE_PORT 都在下方主体中使用
-import { DEFAULT_PAGE_SIZE, FLOAT_BTN_HIDDEN_KEY, MESSAGE_TYPES, SIDEPANEL_ALIVE_PORT } from '@/global'
+// DEFAULT_PAGE_SIZE / FLOAT_BTN_HIDDEN_KEY / FLOAT_BTN_HEARTBEAT_MS / MESSAGE_TYPES / SIDEPANEL_ALIVE_PORT 都在下方主体中使用
+import { DEFAULT_PAGE_SIZE, FLOAT_BTN_HIDDEN_KEY, FLOAT_BTN_HEARTBEAT_MS, MESSAGE_TYPES, SIDEPANEL_ALIVE_PORT } from '@/global'
 import type { Favorite, ForumCount, ForumCounts, ForumTab, Friend, LoginStatus, Thread } from '@/type'
 import type { ThreadPageResult } from '@/utils/forum-api'
 import ForumList from '@/sidepanel/components/ForumList.vue'
@@ -453,25 +453,48 @@ function handleStorageChange(changes: Record<string, chrome.storage.StorageChang
   applyEffectiveTheme()
 }
 
-/** 通知 content 端浮动按钮显隐。
- * 同步触发即可 —— chrome.storage.session.set 的写入动作是即时的，Promise resolve
- * 在 pagehide 期间不保证完成，但写入本身能落盘（直到浏览器关）。
- * session 级存储：浏览器关掉 / 扩展崩了 → 自动清空 → 不会跨会话 stale。
- *
- * 三处写 false 互相冗余但都有意义 —— 关 side panel 时 onUnmounted / pagehide /
- * background port.onDisconnect 都会触发，触发顺序不一定，幂等写 false 都安全：
- * - onUnmounted：Vue 销毁前的 hook，最常用路径
- * - pagehide：w3c 页面销毁事件，Vue 销毁前触发
- * - port.onDisconnect：background 端感知，最可靠但 SW 回收期间不立即跑
- * 三条都保留以覆盖所有关闭场景。 */
+/** 通知 content 端浮动按钮显隐。值是 `{ hidden, ts }` 心跳快照：
+ * content 只把「hidden=true 且 ts 在 FLOAT_BTN_STALE_MS 内」视为面板开着。
+ * 所以即使关闭事件（onUnmounted / pagehide / port.onDisconnect）丢失，
+ * 心跳停止后 content 也会自动恢复按钮。 */
 function setFloatBtnHidden(hidden: boolean): void {
-  chrome.storage.session.set({ [FLOAT_BTN_HIDDEN_KEY]: hidden })
+  void chrome.storage.session.set({
+    [FLOAT_BTN_HIDDEN_KEY]: { hidden, ts: Date.now() },
+  }).catch(() => {})
+}
+
+/** 面板存活期间每 FLOAT_BTN_HEARTBEAT_MS 刷新 ts；过期由 content 端 TTL 兜底。 */
+let heartbeatTimer: number | null = null
+
+function startHeartbeat(): void {
+  stopHeartbeat()
+  heartbeatTimer = window.setInterval(() => setFloatBtnHidden(true), FLOAT_BTN_HEARTBEAT_MS)
+}
+
+function stopHeartbeat(): void {
+  if (heartbeatTimer != null) {
+    window.clearInterval(heartbeatTimer)
+    heartbeatTimer = null
+  }
 }
 
 /** pagehide 兜底：side panel document 销毁时先 pagehide 再 onUnmounted，
- * 两条路径都写 false 幂等。 */
+ * 两条路径都写 false 并停心跳，幂等。 */
 function handlePageHide(): void {
+  stopHeartbeat()
   setFloatBtnHidden(false)
+}
+
+/** 面板被隐藏但文档没销毁（某些 Chrome 版本关闭 panel 后会保留 context）时的兜底：
+ * hidden → 停心跳 + 写 false；重新可见 → 恢复心跳。 */
+function handleVisibilityChange(): void {
+  if (document.visibilityState === 'hidden') {
+    stopHeartbeat()
+    setFloatBtnHidden(false)
+  } else {
+    setFloatBtnHidden(true)
+    startHeartbeat()
+  }
 }
 
 /** side panel → background 长连接引用。background 在 onDisconnect 时写
@@ -502,9 +525,11 @@ onMounted(async () => {
 
   chrome.storage.onChanged.addListener(handleStorageChange)
   window.addEventListener('pagehide', handlePageHide)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   // mount 完成、port 建好后再写 true —— content 端 listener 用新注册的 listener 接收事件。
-  // 写 true 是触发 content 端按钮隐藏的唯一来源；background 不会主动写。
+  // 写 true 是触发 content 端按钮隐藏的唯一来源；随后靠心跳维持 ts 新鲜。
   setFloatBtnHidden(true)
+  startHeartbeat()
 })
 
 onUnmounted(() => {
@@ -516,6 +541,8 @@ onUnmounted(() => {
 
   chrome.storage.onChanged.removeListener(handleStorageChange)
   window.removeEventListener('pagehide', handlePageHide)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  stopHeartbeat()
   setFloatBtnHidden(false)
 })
 

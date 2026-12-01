@@ -1,15 +1,30 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+// type 导入（ImageStatus / ImageTask / LinkFormat / UploadedImage）/ computed /
+// onBeforeUnmount / onMounted / ref / watch / IMAGE_HISTORY_KEY / IMAGE_HISTORY_LIMIT /
+// IMAGE_UPLOAD_CONCURRENCY / DEFAULT_IMAGE_HOST_PROVIDER_ID / IMAGE_HOST_PROVIDERS /
+// IMAGE_HOST_PROVIDER_KEY / buildLink / createTaskId / formatImageSize / getImageHostProvider /
+// uploadImage / validateUploadFile / safeLocalGet / safeLocalSet 都在下方主体使用
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   IMAGE_HISTORY_KEY,
   IMAGE_HISTORY_LIMIT,
-  IMAGE_SESSION_UUID_KEY,
   IMAGE_UPLOAD_CONCURRENCY,
-  IMAGE_UPLOAD_URL,
-  MESSAGE_TYPES,
 } from '@/global'
 import type { ImageStatus, ImageTask, LinkFormat, UploadedImage } from '@/type'
-import { buildLink, createSessionUuid, toDataUrl } from '@/utils/image-host'
+import {
+  DEFAULT_IMAGE_HOST_PROVIDER_ID,
+  IMAGE_HOST_PROVIDERS,
+  IMAGE_HOST_PROVIDER_KEY,
+  buildLink,
+  createTaskId,
+  formatImageSize,
+  getImageHostProvider,
+  uploadImage,
+  validateUploadFile,
+} from '@/utils/image-host'
+// safeLocalGet / safeLocalSet / ImageHostSelect 都在下方主体使用
+import { safeLocalGet, safeLocalSet } from '@/utils/storage-init'
+import ImageHostSelect from '@/sidepanel/components/ImageHostSelect.vue'
 
 const tasks = ref<ImageTask[]>([])
 const history = ref<UploadedImage[]>([])
@@ -17,7 +32,14 @@ const isDragOver = ref(false)
 const lastCopiedFormat = ref<LinkFormat | ''>('')
 const fileInput = ref<HTMLInputElement | null>(null)
 
-const sessionUuid = ref('')
+const providerId = ref<string>(DEFAULT_IMAGE_HOST_PROVIDER_ID)
+const providers = IMAGE_HOST_PROVIDERS
+const selectedProvider = computed(() => getImageHostProvider(providerId.value))
+const providerLimitLabel = computed(() => formatImageSize(selectedProvider.value.maxBytes))
+
+watch(providerId, () => {
+  void safeLocalSet({ [IMAGE_HOST_PROVIDER_KEY]: providerId.value })
+})
 
 // 4 种复制格式 —— 严格按用户给的产品名
 const LINK_FORMAT_OPTIONS: Array<{ id: LinkFormat; label: string }> = [
@@ -27,8 +49,6 @@ const LINK_FORMAT_OPTIONS: Array<{ id: LinkFormat; label: string }> = [
   { id: 'html', label: 'HTML' },
 ]
 
-const isImageMime = (type: string): boolean => type.startsWith('image/')
-
 const statusLabel: Record<ImageStatus, string> = {
   queued: '排队中',
   uploading: '上传中',
@@ -36,16 +56,14 @@ const statusLabel: Record<ImageStatus, string> = {
   error: '失败',
 }
 
-async function loadSessionUuid() {
-  // session 级存储：每个浏览器会话重新分配 uuid，崩溃后不会 stale 残留
-  const stored = await chrome.storage.session.get(IMAGE_SESSION_UUID_KEY)
-  const existing = stored[IMAGE_SESSION_UUID_KEY]
-  if (typeof existing === 'string' && existing) {
-    sessionUuid.value = existing
-  } else {
-    sessionUuid.value = createSessionUuid()
-    await chrome.storage.session.set({ [IMAGE_SESSION_UUID_KEY]: sessionUuid.value })
-  }
+async function loadProvider() {
+  const stored = await safeLocalGet(IMAGE_HOST_PROVIDER_KEY, {
+    [IMAGE_HOST_PROVIDER_KEY]: DEFAULT_IMAGE_HOST_PROVIDER_ID,
+  })
+  const saved = stored[IMAGE_HOST_PROVIDER_KEY]
+  providerId.value = typeof saved === 'string'
+    ? getImageHostProvider(saved).id
+    : DEFAULT_IMAGE_HOST_PROVIDER_ID
 }
 
 async function loadHistory() {
@@ -97,14 +115,9 @@ async function clearHistory() {
   history.value = []
 }
 
-async function refreshSession() {
-  sessionUuid.value = createSessionUuid()
-  await chrome.storage.session.set({ [IMAGE_SESSION_UUID_KEY]: sessionUuid.value })
-}
-
 function buildTask(file: File): ImageTask {
   return {
-    id: createSessionUuid(),
+    id: createTaskId(),
     fileName: file.name || 'upload',
     contentType: file.type || 'application/octet-stream',
     size: file.size,
@@ -116,8 +129,9 @@ function buildTask(file: File): ImageTask {
 function addFiles(files: FileList | File[]) {
   const next: ImageTask[] = []
   for (const file of Array.from(files)) {
-    if (!isImageMime(file.type)) continue
-    next.push(buildTask(file))
+    const task = buildTask(file)
+    const invalid = validateUploadFile(file, providerId.value)
+    next.push(invalid ? { ...task, status: 'error', error: invalid } : task)
   }
   if (next.length === 0) return
   tasks.value = [...tasks.value, ...next]
@@ -150,25 +164,9 @@ async function uploadOne(task: ImageTask): Promise<void> {
   try {
     const fileBlob = await fetch(local).then(r => r.blob())
     const file = new File([fileBlob], current.fileName, { type: current.contentType })
-    const dataUrl = await toDataUrl(file)
 
     tasks.value[idx] = { ...current, status: 'uploading' }
-    const response = await chrome.runtime.sendMessage({
-      type: MESSAGE_TYPES.UPLOAD_IMAGE,
-      payload: {
-        dataUrl,
-        fileName: current.fileName,
-        contentType: current.contentType,
-        uuid: sessionUuid.value,
-      },
-    })
-    if (!response || typeof response !== 'object' || !('ok' in response)) {
-      throw new Error('未收到 content 响应')
-    }
-    if (!response.ok) {
-      throw new Error(typeof response.error === 'string' ? response.error : '上传失败')
-    }
-    const data = response.data as UploadedImage
+    const data = await uploadImage(file, providerId.value)
     tasks.value[idx] = { ...current, status: 'done', result: data }
     await saveHistory([data, ...history.value])
   } catch (err) {
@@ -201,7 +199,6 @@ function enqueue(task: ImageTask) {
 }
 
 function startAll() {
-  if (!sessionUuid.value) return
   let queuedCount = 0
   for (const t of tasks.value) {
     if (t.status === 'queued') {
@@ -317,11 +314,11 @@ const runningCount = computed(() => tasks.value.filter(t => t.status === 'upload
 const queuedCount = computed(() => tasks.value.filter(t => t.status === 'queued').length)
 const errorCount = computed(() => tasks.value.filter(t => t.status === 'error').length)
 const doneCount = computed(() => doneTasks.value.length)
-const canStart = computed(() => Boolean(sessionUuid.value) && tasks.value.some(t => t.status === 'queued'))
+const canStart = computed(() => tasks.value.some(t => t.status === 'queued'))
 const canClear = computed(() => doneCount.value > 0)
 
 onMounted(() => {
-  void loadSessionUuid()
+  void loadProvider()
   void loadHistory()
   document.addEventListener('paste', onPaste)
 })
@@ -336,17 +333,15 @@ onBeforeUnmount(() => {
   <section class="image-host" aria-label="图床">
     <header class="ih-header">
       <h2 class="ih-title">
-        图床：福吧图床
+        图床
       </h2>
-      <button type="button" class="ih-btn-ghost" title="新批次 UUID" @click="refreshSession">
-        新批次
-      </button>
+      <ImageHostSelect v-model="providerId" :providers="providers" />
     </header>
 
     <div class="ih-banner">
-      <span class="ih-uuid">目标：<a :href="IMAGE_UPLOAD_URL" target="_blank"
-          rel="noopener noreferrer">{{ IMAGE_UPLOAD_URL }}</a></span>
-      <span class="ih-uuid">批次 UUID：<code>{{ sessionUuid || '加载中…' }}</code></span>
+      <span class="ih-target">目标：<a :href="selectedProvider.homepage" target="_blank"
+          rel="noopener noreferrer">{{ selectedProvider.homepage }}</a></span>
+      <span class="ih-limit">仅支持 {{ selectedProvider.formatLabel }}，单张 ≤ {{ providerLimitLabel }}</span>
     </div>
 
     <div class="ih-drop" :class="{ active: isDragOver }" role="button" tabindex="0" aria-label="点击或拖拽图片到此处上传"
@@ -356,9 +351,10 @@ onBeforeUnmount(() => {
         点击、拖拽图片到此处，或直接粘贴（Ctrl/⌘+V）
       </p>
       <p class="ih-drop-sub">
-        仅接受图片，失败可单条重试；同一批次共享 UUID
+        仅支持 {{ selectedProvider.formatLabel }}，单张 ≤ {{ providerLimitLabel }}；失败可单条重试
       </p>
-      <input ref="fileInput" type="file" accept="image/*" multiple class="ih-file-input" @change="onFileInputChange">
+      <input ref="fileInput" type="file" :accept="selectedProvider.formats.join(',')" multiple
+        class="ih-file-input" @change="onFileInputChange">
     </div>
 
     <!-- 顶部控件：左侧任务状态摘要，右侧开始上传 -->
@@ -405,7 +401,8 @@ onBeforeUnmount(() => {
         @keydown.enter.prevent="task.result && selectImage(task.result)"
         @keydown.space.prevent="task.result && selectImage(task.result)">
         <div class="ih-thumb">
-          <img :src="task.status === 'done' && task.result ? task.result.thumb : task.previewUrl" :alt="task.fileName">
+          <img :src="task.status === 'done' && task.result ? task.result.thumb : task.previewUrl" :alt="task.fileName"
+            loading="lazy">
           <span v-if="task.status === 'uploading'" class="ih-progress" aria-label="上传中">
             <span class="ih-progress-bar" />
           </span>
@@ -454,7 +451,7 @@ onBeforeUnmount(() => {
           :class="{ selected: selectedImage?.url === img.url }" tabindex="0" role="button"
           :aria-pressed="selectedImage?.url === img.url" @click="selectImage(img)"
           @keydown.enter.prevent="selectImage(img)" @keydown.space.prevent="selectImage(img)">
-          <img :src="img.thumb" :alt="img.fileName">
+          <img :src="img.thumb" :alt="img.fileName" loading="lazy">
         </li>
       </ul>
     </section>
@@ -519,10 +516,8 @@ onBeforeUnmount(() => {
   word-break: break-all;
 }
 
-.ih-uuid code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.72rem;
-  color: var(--crx-text);
+.ih-limit {
+  color: var(--crx-text-muted);
 }
 
 .ih-drop {

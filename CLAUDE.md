@@ -60,7 +60,7 @@ fuliba/
         ├── forum-api.ts      # Discuz 数据抓取
         ├── hidden-links.ts   # 外站 / 隐藏链接提取
         ├── bjx.ts            # 百家姓字典 + 转换
-        ├── image-host.ts     # 图床 dataURL ↔ Blob ↔ FormData
+        ├── image-host.ts     # 图床 provider 注册表 + Side Panel 直传
         ├── pagination.ts     # 通用分页缓存
         ├── extension.ts      # UI ↔ content 通用桥
         ├── theme.ts          # 主题探测
@@ -101,11 +101,11 @@ pnpm build              # 仅发布产物 / 用户要求时才跑（vue-tsc -b &
 
 ## 6. 权限与安全
 
-- `permissions: ['sidePanel', 'contentSettings', 'tabs', 'storage', 'alarms']`
-- `host_permissions: ['<all_urls>']` —— 仅 content script 内部跨域请求使用
-- `chrome.storage.local` 仅写：`autoCheckinEnabled` / `lastCheckin` / `whatslinkCache` / `imageHostHistory` / `floatBtnPosition` / `bjxAutoPreview` / `forumTheme`
-- `chrome.storage.session` 仅写：`floatBtnHidden` / `imageHostSessionUuid`（会话级：浏览器关掉自动清空，避免崩溃残留 stale 值跨会话）
-  > 注意：`imageHostSessionUuid` 已从 local 迁到 session（避免崩溃残留 stale）。老用户首次升级由 `ensureStorageReady()` 一次性迁移：local 有值则搬到 session 并清 local。
+- `permissions: ['sidePanel', 'tabs', 'storage']`
+- `host_permissions: ['<all_urls>']` —— Side Panel 直传图床（p.sda1.dev）与 content script 跨域请求使用
+- `chrome.storage.local` 仅写：`autoCheckinEnabled` / `lastCheckin` / `whatslinkCache` / `imageHostHistory` / `imageHostProvider` / `floatBtnPosition` / `bjxAutoPreview` / `forumTheme`
+- `chrome.storage.session` 仅写：`floatBtnHidden`（`{ hidden, ts }` 心跳快照：side panel 每 2s 刷新 ts，content 只认 6s 内的 `hidden=true`；关闭事件丢失时心跳过期自动恢复浮动按钮。浏览器关掉自动清空，不跨会话残留）
+  > content script 属于 untrusted context，默认无权访问 `storage.session`。service worker 顶层调用 `chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' })` 放开；否则浮动按钮显隐链路会静默降级。`ensureStorageReady()` 对 local / session 独立容错，一个区域读取失败不会覆盖另一个区域的已有值。
 - 缺失键默认值由 `ensureStorageReady()` 幂等补齐。三处入口会触发 init：
   1. **service worker 顶层 `void ensureStorageReady()`** —— SW 是最早醒来的上下文，冷启浏览器 + 重载扩展后无需任何 UI 触发就能补齐所有默认值；content / popup / sidepanel 入口的 await 是幂等的"二次保险"。
   2. content 模块入口（`autoCheckin` / `mountFloatButton` / `enableExternalLinksPanel` / `enableBjxTransform` / `enableLightbox` / `enableForumThemeWatcher`）—— `await ensureStorageReady()`，然后才读 storage。
@@ -117,7 +117,7 @@ pnpm build              # 仅发布产物 / 用户要求时才跑（vue-tsc -b &
 
 ## 7. 禁忌（机器未覆盖的描述性约束）
 
-下列规则**无法**靠 hook 自动拦截，靠自觉：Vue 组件路径不能写错（如 `srcs/components/`）；popup / sidepanel 不能直接 `fetch` 论坛接口（走 `chrome.tabs.sendMessage` → content）；不给 `<style scoped>` 之外的全局样式加规则；content script `onMessage` 热路径不做 O(n) 大文档遍历；不留未使用的代码（`noUnusedLocals` 已开启，hook 轻量拦截，深度依赖 `vue-tsc -b`）；不通过 `// @ts-ignore` / 关闭 strict / 类型断言绕过报错（hook 已强制前两项）。
+下列规则**无法**靠 hook 自动拦截，靠自觉：Vue 组件路径不能写错（如 `srcs/components/`）；popup / sidepanel 不能直接 `fetch` 论坛接口（走 `chrome.tabs.sendMessage` → content；图床 API 直传除外）；不给 `<style scoped>` 之外的全局样式加规则；content script `onMessage` 热路径不做 O(n) 大文档遍历；不留未使用的代码（`noUnusedLocals` 已开启，hook 轻量拦截，深度依赖 `vue-tsc -b`）；不通过 `// @ts-ignore` / 关闭 strict / 类型断言绕过报错（hook 已强制前两项）。
 
 ## 8. 沟通与提交
 

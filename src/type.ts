@@ -70,13 +70,15 @@ export interface UploadedImage {
   uploadedAt: number
 }
 
-export interface UploadResponse {
-  result: string
-  code: number
-  url: string
-  srcName: string
-  thumb: string
-  del?: string
+/** 图床能力描述。新增图床时在 utils/image-host.ts 的 IMAGE_HOST_PROVIDERS 追加一项。 */
+export interface ImageHostProvider {
+  id: string
+  name: string
+  homepage: string
+  maxBytes: number
+  formats: readonly string[]
+  formatLabel: string
+  upload: (file: File) => Promise<UploadedImage>
 }
 
 export type ImageStatus = 'queued' | 'uploading' | 'done' | 'error'
